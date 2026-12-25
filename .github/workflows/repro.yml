@@ -1,0 +1,72 @@
+name: CompatTelRunner after an installer
+on: workflow_dispatch
+permissions: {}
+
+jobs:
+  watch:
+    name: ${{ matrix.image }}, ${{ matrix.case }}
+    runs-on: ${{ matrix.image }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { image: windows-latest, case: installer }
+          - { image: windows-latest, case: no installer }
+          - { image: windows-latest, case: 'installer, PcaSvc disabled' }
+          - { image: windows-2022, case: installer }
+    steps:
+      - name: Log every process start
+        shell: pwsh
+        run: |
+          wevtutil sl Security /ms:1073741824
+          auditpol /set /subcategory:"{0CCE922B-69AE-11D9-BED3-505054503030}" /success:enable
+          $key = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System\Audit'
+          New-Item -Force $key | Out-Null
+          Set-ItemProperty $key ProcessCreationIncludeCmdLine_Enabled 1 -Type DWord
+
+      - name: Disable the Program Compatibility Assistant service
+        if: endsWith(matrix.case, 'PcaSvc disabled')
+        shell: pwsh
+        run: |
+          Set-Service PcaSvc -StartupType Disabled
+          Stop-Service PcaSvc -Force
+
+      - name: Run an installer
+        if: matrix.case != 'no installer'
+        uses: actions/setup-python@v7
+        with:
+          python-version: 3.12.3
+
+      - name: Wait 20 minutes
+        shell: pwsh
+        run: |
+          "image $env:ImageOS $env:ImageVersion, waiting from $([DateTime]::UtcNow.ToString('HH:mm:ss')) UTC"
+          Get-Service InventorySvc, DiagTrack, PcaSvc -ErrorAction SilentlyContinue | Format-Table Name, Status, StartType
+          foreach ($i in 1..40) {
+            Start-Sleep 30
+            Get-Process CompatTelRunner -ErrorAction SilentlyContinue | ForEach-Object {
+              '{0:HH:mm:ss} CompatTelRunner {1} running for {2:N0} s, used {3:N0} s of CPU time' -f [DateTime]::UtcNow, $_.Id, ((Get-Date) - $_.StartTime).TotalSeconds, $_.CPU
+            }
+          }
+
+      - name: Who started CompatTelRunner.exe
+        shell: pwsh
+        run: |
+          $services = Get-CimInstance Win32_Service | Where-Object ProcessId | Group-Object ProcessId -AsHashTable
+          $starts = Get-WinEvent -FilterHashtable @{ LogName = 'Security'; Id = 4688 } | ForEach-Object {
+            $data = @{}
+            ([xml]$_.ToXml()).Event.EventData.Data | ForEach-Object { $data[$_.Name] = $_.'#text' }
+            $parent = [Convert]::ToInt32($data.ProcessId, 16)
+            [pscustomobject]@{
+              Time = $_.TimeCreated.ToUniversalTime().ToString('HH:mm:ss')
+              Program = $data.NewProcessName
+              Command = $data.CommandLine
+              Parent = $data.ParentProcessName
+              ParentServices = $services[$parent].Name -join ', '
+            }
+          }
+          "$($starts.Count) process starts logged"
+          $found = $starts | Where-Object Program -like '*\CompatTelRunner.exe'
+          "$(@($found).Count) of them CompatTelRunner.exe"
+          $found | Format-List
