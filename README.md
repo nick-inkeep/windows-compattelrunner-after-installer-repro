@@ -4,9 +4,8 @@ Run the workflow `CompatTelRunner after an installer`. Each job logs every proce
 
 | Job | What differs |
 | --- | --- |
-| `windows-latest, installer` | `actions/setup-python` installs a version that the image does not hold |
-| `windows-latest, no installer` | nothing is installed |
-| `windows-latest, installer, PcaSvc disabled` | the Program Compatibility Assistant service is off |
-| `windows-2022, installer` | an image where that service is disabled |
+| `installer 3.14.10`, `installer 3.12.3` | `actions/setup-python` installs a version that the image does not hold |
+| `no installer` | nothing is installed |
+| `installer, PcaSvc disabled 3.14.10` | the Program Compatibility Assistant service is off |
 
 Everything here is synthetic.

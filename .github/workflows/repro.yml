@@ -4,17 +4,17 @@ permissions: {}
 
 jobs:
   watch:
-    name: ${{ matrix.image }}, ${{ matrix.case }}
+    name: ${{ matrix.image }}, ${{ matrix.case }} ${{ matrix.python }}
     runs-on: ${{ matrix.image }}
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { image: windows-latest, case: installer }
+          - { image: windows-latest, case: installer, python: 3.14.10 }
+          - { image: windows-latest, case: installer, python: 3.12.3 }
           - { image: windows-latest, case: no installer }
-          - { image: windows-latest, case: 'installer, PcaSvc disabled' }
-          - { image: windows-2022, case: installer }
+          - { image: windows-latest, case: 'installer, PcaSvc disabled', python: 3.14.10 }
     steps:
       - name: Log every process start
         shell: pwsh
@@ -36,7 +36,7 @@ jobs:
         if: matrix.case != 'no installer'
         uses: actions/setup-python@v7
         with:
-          python-version: 3.12.3
+          python-version: ${{ matrix.python }}
 
       - name: Wait 20 minutes
         shell: pwsh
@@ -45,6 +45,7 @@ jobs:
           Get-Service InventorySvc, DiagTrack, PcaSvc -ErrorAction SilentlyContinue | Format-Table Name, Status, StartType
           foreach ($i in 1..40) {
             Start-Sleep 30
+            '{0:HH:mm:ss} PcaSvc {1}' -f [DateTime]::UtcNow, (Get-Service PcaSvc).Status
             Get-Process CompatTelRunner -ErrorAction SilentlyContinue | ForEach-Object {
               '{0:HH:mm:ss} CompatTelRunner {1} running for {2:N0} s, used {3:N0} s of CPU time' -f [DateTime]::UtcNow, $_.Id, ((Get-Date) - $_.StartTime).TotalSeconds, $_.CPU
             }
