@@ -20,7 +20,7 @@ jobs:
         run: |
           $key = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\AppCompat'
           if ('${{ matrix.policy }}') {
-            New-Item -Force $key | Out-Null
+            if (-not (Test-Path $key)) { New-Item $key | Out-Null }
             Set-ItemProperty $key '${{ matrix.policy }}' 1 -Type DWord
             Restart-Service PcaSvc -Force
           }

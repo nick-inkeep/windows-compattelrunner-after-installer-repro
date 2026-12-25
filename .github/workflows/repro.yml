@@ -16,6 +16,8 @@ jobs:
           - { case: 'installer 8 minutes after boot', age: 8, python: 3.14.10 }
           - { case: 'installer 10 minutes after boot', age: 10, python: 3.14.10 }
           - { case: 'installer 15 minutes after boot', age: 15, python: 3.14.10 }
+          - { case: 'installer 15 minutes after boot, PcaSvc restarted 1 minute before', age: 15, restart: 1, python: 3.14.10 }
+          - { case: 'installer 15 minutes after boot, PcaSvc restarted 5 minutes before', age: 15, restart: 5, python: 3.14.10 }
           - { case: 'installer 10 minutes after boot, PcaSvc disabled', age: 10, python: 3.14.10, pcasvc: disabled }
           - { case: 'windows-2025, installer 10 minutes after boot', image: windows-2025, age: 10, python: 3.14.10 }
           - { case: 'no installer', age: 10 }
@@ -30,6 +32,10 @@ jobs:
           }
           $boot = (Get-CimInstance Win32_OperatingSystem).LastBootUpTime
           'job started {0:N1} minutes after boot' -f ((Get-Date) - $boot).TotalMinutes
+          if (${{ matrix.restart || 0 }}) {
+            while (((Get-Date) - $boot).TotalMinutes -lt ${{ matrix.age }} - ${{ matrix.restart || 0 }}) { Start-Sleep 2 }
+            Restart-Service PcaSvc -Force
+          }
           while (((Get-Date) - $boot).TotalMinutes -lt ${{ matrix.age }}) { Start-Sleep 2 }
           Get-Service InventorySvc, DiagTrack, PcaSvc | Format-Table Name, Status, StartType
 
