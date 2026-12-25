@@ -4,19 +4,23 @@ permissions: {}
 
 jobs:
   watch:
-    name: ${{ matrix.image }}, ${{ matrix.case }} ${{ matrix.python }}
-    runs-on: ${{ matrix.image }}
-    timeout-minutes: 45
+    name: ${{ matrix.case }}
+    runs-on: windows-latest
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { image: windows-latest, case: installer, python: 3.14.10 }
-          - { image: windows-latest, case: installer, python: 3.12.3 }
-          - { image: windows-latest, case: no installer }
-          - { image: windows-latest, case: 'installer, PcaSvc disabled', python: 3.14.10 }
+          - { case: 'PcaSvc running, then an installer (1)', pcasvc: start, python: 3.14.10 }
+          - { case: 'PcaSvc running, then an installer (2)', pcasvc: start, python: 3.14.10 }
+          - { case: 'PcaSvc running, then an installer, no audit', pcasvc: start, python: 3.14.10, audit: 'no' }
+          - { case: 'installer one minute into the job', pcasvc: wait, python: 3.14.10 }
+          - { case: 'installer at once', pcasvc: as is, python: 3.14.10 }
+          - { case: 'PcaSvc disabled, then an installer', pcasvc: disable, python: 3.14.10 }
+          - { case: 'PcaSvc running, no installer', pcasvc: start }
     steps:
       - name: Log every process start
+        if: matrix.audit != 'no'
         shell: pwsh
         run: |
           wevtutil sl Security /ms:1073741824
@@ -25,33 +29,41 @@ jobs:
           New-Item -Force $key | Out-Null
           Set-ItemProperty $key ProcessCreationIncludeCmdLine_Enabled 1 -Type DWord
 
-      - name: Disable the Program Compatibility Assistant service
-        if: endsWith(matrix.case, 'PcaSvc disabled')
+      - name: Prepare the Program Compatibility Assistant service
         shell: pwsh
         run: |
-          Set-Service PcaSvc -StartupType Disabled
-          Stop-Service PcaSvc -Force
+          "image $env:ImageOS $env:ImageVersion"
+          'booted {0:HH:mm:ss} UTC' -f (Get-CimInstance Win32_OperatingSystem).LastBootUpTime.ToUniversalTime()
+          '{0:HH:mm:ss} PcaSvc {1}, as found' -f [DateTime]::UtcNow, (Get-Service PcaSvc).Status
+          switch ('${{ matrix.pcasvc }}') {
+            'start'   { Start-Service PcaSvc; Start-Sleep 5 }
+            'wait'    { Start-Sleep 60 }
+            'disable' { Set-Service PcaSvc -StartupType Disabled; Stop-Service PcaSvc -Force }
+          }
+          '{0:HH:mm:ss} PcaSvc {1}, right before the installer' -f [DateTime]::UtcNow, (Get-Service PcaSvc).Status
+          Get-Service InventorySvc, DiagTrack, PcaSvc | Format-Table Name, Status, StartType
 
       - name: Run an installer
-        if: matrix.case != 'no installer'
+        if: matrix.python
         uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python }}
 
-      - name: Wait 20 minutes
+      - name: Wait 16 minutes
         shell: pwsh
         run: |
-          "image $env:ImageOS $env:ImageVersion, waiting from $([DateTime]::UtcNow.ToString('HH:mm:ss')) UTC"
-          Get-Service InventorySvc, DiagTrack, PcaSvc -ErrorAction SilentlyContinue | Format-Table Name, Status, StartType
-          foreach ($i in 1..40) {
-            Start-Sleep 30
-            '{0:HH:mm:ss} PcaSvc {1}' -f [DateTime]::UtcNow, (Get-Service PcaSvc).Status
-            Get-Process CompatTelRunner -ErrorAction SilentlyContinue | ForEach-Object {
-              '{0:HH:mm:ss} CompatTelRunner {1} running for {2:N0} s, used {3:N0} s of CPU time' -f [DateTime]::UtcNow, $_.Id, ((Get-Date) - $_.StartTime).TotalSeconds, $_.CPU
-            }
+          '{0:HH:mm:ss} waiting' -f [DateTime]::UtcNow
+          $last = ''
+          foreach ($i in 1..96) {
+            Start-Sleep 10
+            $run = Get-Process CompatTelRunner -ErrorAction SilentlyContinue
+            $now = "PcaSvc $((Get-Service PcaSvc).Status), CompatTelRunner $(if ($run) { "running ($($run.Id -join ', '))" } else { 'not running' })"
+            if ($now -ne $last) { '{0:HH:mm:ss} {1}' -f [DateTime]::UtcNow, $now; $last = $now }
           }
+          '{0:HH:mm:ss} done' -f [DateTime]::UtcNow
 
       - name: Who started CompatTelRunner.exe
+        if: matrix.audit != 'no'
         shell: pwsh
         run: |
           $services = Get-CimInstance Win32_Service | Where-Object ProcessId | Group-Object ProcessId -AsHashTable
@@ -67,7 +79,7 @@ jobs:
               ParentServices = $services[$parent].Name -join ', '
             }
           }
-          "$($starts.Count) process starts logged"
+          "$($starts.Count) process starts logged, $(@($starts | Where-Object Program -like '*\msiexec.exe').Count) of them msiexec.exe"
           $found = $starts | Where-Object Program -like '*\CompatTelRunner.exe'
           "$(@($found).Count) of them CompatTelRunner.exe"
           $found | Format-List
