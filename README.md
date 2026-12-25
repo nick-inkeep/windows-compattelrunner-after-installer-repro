@@ -4,6 +4,6 @@ Run the workflow `CompatTelRunner after an installer`. Each job waits until the 
 
 Three more jobs do the same on `windows-2025`, with the Program Compatibility Assistant service (`PcaSvc`) disabled, and without an installer.
 
-The workflow `What a fix could change` tries a policy instead of disabling the service, and WSL2 with the service disabled.
+The workflow `What a fix could change` tries a policy instead of disabling the service. `WSL2 with PcaSvc disabled` installs and starts a WSL2 distribution without the service.
 
 Everything here is synthetic.

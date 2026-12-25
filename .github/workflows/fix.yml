@@ -43,30 +43,3 @@ jobs:
             $seen = Get-CimInstance Win32_Process -Filter "Name='CompatTelRunner.exe'" | Select-Object -First 1
           }
           if ($seen) { 'RESULT started {0:N1} minutes after the installer step' -f ($seen.CreationDate - $from).TotalMinutes } else { 'RESULT not started' }
-
-  wsl:
-    name: WSL2 with ${{ matrix.disabled || 'no service' }} disabled
-    runs-on: windows-latest
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        disabled: ['', PcaSvc, StorSvc]
-    env:
-      WSL_UTF8: 1
-    steps:
-      - shell: pwsh
-        run: |
-          if ('${{ matrix.disabled }}') {
-            Set-Service '${{ matrix.disabled }}' -StartupType Disabled
-            Stop-Service '${{ matrix.disabled }}' -Force
-          }
-          Get-Service PcaSvc, StorSvc | Format-Table Name, Status, StartType
-          wsl --version
-          wsl --install Debian --no-launch
-          "install exit code $LASTEXITCODE"
-          wsl -l -v
-          $out = wsl -d Debian -u root -- uname -a
-          "RESULT exit code ${LASTEXITCODE}: $out"
-          Get-Service PcaSvc, StorSvc | Format-Table Name, Status, StartType
-          exit 0

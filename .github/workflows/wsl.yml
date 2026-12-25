@@ -1,0 +1,29 @@
+name: WSL2 with PcaSvc disabled
+on: workflow_dispatch
+permissions: {}
+
+jobs:
+  wsl:
+    name: WSL2, PcaSvc ${{ matrix.pcasvc }} (${{ matrix.run }})
+    runs-on: windows-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        pcasvc: [disabled, as is]
+        run: [1, 2, 3]
+    env:
+      WSL_UTF8: 1
+    steps:
+      - if: matrix.pcasvc == 'disabled'
+        shell: pwsh
+        run: |
+          Set-Service PcaSvc -StartupType Disabled
+          Stop-Service PcaSvc -Force
+      - shell: pwsh
+        run: wsl --install Debian --no-launch
+      - shell: pwsh
+        timeout-minutes: 8
+        run: |
+          $out = wsl -d Debian -u root -- uname -r
+          "RESULT exit code ${LASTEXITCODE}, kernel $out, PcaSvc $((Get-Service PcaSvc).Status)"
