@@ -6,41 +6,30 @@ jobs:
   watch:
     name: ${{ matrix.case }}
     runs-on: windows-latest
-    timeout-minutes: 40
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { case: 'PcaSvc running, then an installer (1)', pcasvc: start, python: 3.14.10 }
-          - { case: 'PcaSvc running, then an installer (2)', pcasvc: start, python: 3.14.10 }
-          - { case: 'PcaSvc running, then an installer, no audit', pcasvc: start, python: 3.14.10, audit: 'no' }
-          - { case: 'installer one minute into the job', pcasvc: wait, python: 3.14.10 }
-          - { case: 'installer at once', pcasvc: as is, python: 3.14.10 }
-          - { case: 'PcaSvc disabled, then an installer', pcasvc: disable, python: 3.14.10 }
-          - { case: 'PcaSvc running, no installer', pcasvc: start }
+          - { case: 'installer 3 minutes after boot', age: 3, python: 3.14.10 }
+          - { case: 'installer 6 minutes after boot', age: 6, python: 3.14.10 }
+          - { case: 'installer 8 minutes after boot', age: 8, python: 3.14.10 }
+          - { case: 'installer 10 minutes after boot', age: 10, python: 3.14.10 }
+          - { case: 'installer 15 minutes after boot', age: 15, python: 3.14.10 }
+          - { case: 'installer 10 minutes after boot, PcaSvc disabled', age: 10, python: 3.14.10, pcasvc: disabled }
+          - { case: 'no installer', age: 10 }
     steps:
-      - name: Log every process start
-        if: matrix.audit != 'no'
-        shell: pwsh
-        run: |
-          wevtutil sl Security /ms:1073741824
-          auditpol /set /subcategory:"{0CCE922B-69AE-11D9-BED3-505054503030}" /success:enable
-          $key = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System\Audit'
-          New-Item -Force $key | Out-Null
-          Set-ItemProperty $key ProcessCreationIncludeCmdLine_Enabled 1 -Type DWord
-
-      - name: Prepare the Program Compatibility Assistant service
+      - name: Wait until the machine is old enough
         shell: pwsh
         run: |
           "image $env:ImageOS $env:ImageVersion"
-          'booted {0:HH:mm:ss} UTC' -f (Get-CimInstance Win32_OperatingSystem).LastBootUpTime.ToUniversalTime()
-          '{0:HH:mm:ss} PcaSvc {1}, as found' -f [DateTime]::UtcNow, (Get-Service PcaSvc).Status
-          switch ('${{ matrix.pcasvc }}') {
-            'start'   { Start-Service PcaSvc; Start-Sleep 5 }
-            'wait'    { Start-Sleep 60 }
-            'disable' { Set-Service PcaSvc -StartupType Disabled; Stop-Service PcaSvc -Force }
+          if ('${{ matrix.pcasvc }}' -eq 'disabled') {
+            Set-Service PcaSvc -StartupType Disabled
+            Stop-Service PcaSvc -Force
           }
-          '{0:HH:mm:ss} PcaSvc {1}, right before the installer' -f [DateTime]::UtcNow, (Get-Service PcaSvc).Status
+          $boot = (Get-CimInstance Win32_OperatingSystem).LastBootUpTime
+          'job started {0:N1} minutes after boot' -f ((Get-Date) - $boot).TotalMinutes
+          while (((Get-Date) - $boot).TotalMinutes -lt ${{ matrix.age }}) { Start-Sleep 2 }
           Get-Service InventorySvc, DiagTrack, PcaSvc | Format-Table Name, Status, StartType
 
       - name: Run an installer
@@ -49,37 +38,25 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
 
-      - name: Wait 16 minutes
+      - name: Watch for CompatTelRunner.exe
         shell: pwsh
         run: |
-          '{0:HH:mm:ss} waiting' -f [DateTime]::UtcNow
-          $last = ''
-          foreach ($i in 1..96) {
-            Start-Sleep 10
-            $run = Get-Process CompatTelRunner -ErrorAction SilentlyContinue
-            $now = "PcaSvc $((Get-Service PcaSvc).Status), CompatTelRunner $(if ($run) { "running ($($run.Id -join ', '))" } else { 'not running' })"
-            if ($now -ne $last) { '{0:HH:mm:ss} {1}' -f [DateTime]::UtcNow, $now; $last = $now }
-          }
-          '{0:HH:mm:ss} done' -f [DateTime]::UtcNow
-
-      - name: Who started CompatTelRunner.exe
-        if: matrix.audit != 'no'
-        shell: pwsh
-        run: |
-          $services = Get-CimInstance Win32_Service | Where-Object ProcessId | Group-Object ProcessId -AsHashTable
-          $starts = Get-WinEvent -FilterHashtable @{ LogName = 'Security'; Id = 4688 } | ForEach-Object {
-            $data = @{}
-            ([xml]$_.ToXml()).Event.EventData.Data | ForEach-Object { $data[$_.Name] = $_.'#text' }
-            $parent = [Convert]::ToInt32($data.ProcessId, 16)
-            [pscustomobject]@{
-              Time = $_.TimeCreated.ToUniversalTime().ToString('HH:mm:ss')
-              Program = $data.NewProcessName
-              Command = $data.CommandLine
-              Parent = $data.ParentProcessName
-              ParentServices = $services[$parent].Name -join ', '
+          $boot = (Get-CimInstance Win32_OperatingSystem).LastBootUpTime
+          $from = Get-Date
+          'watching from {0:N1} minutes after boot' -f ($from - $boot).TotalMinutes
+          $seen = $null
+          while (((Get-Date) - $from).TotalMinutes -lt $(if ($seen) { 30 } else { 14 })) {
+            Start-Sleep 5
+            $now = Get-CimInstance Win32_Process -Filter "Name='CompatTelRunner.exe'" | Sort-Object CreationDate | Select-Object -First 1
+            if ($now -and -not $seen) {
+              $by = Get-CimInstance Win32_Service -Filter "ProcessId=$($now.ParentProcessId)"
+              'RESULT started {0:N1} minutes after the installer step by service {1}: {2}' -f ($now.CreationDate - $from).TotalMinutes, ($by.Name -join ', '), $now.CommandLine
             }
+            if (-not $now -and $seen) { break }
+            if ($now) { $seen = $now }
           }
-          "$($starts.Count) process starts logged, $(@($starts | Where-Object Program -like '*\msiexec.exe').Count) of them msiexec.exe"
-          $found = $starts | Where-Object Program -like '*\CompatTelRunner.exe'
-          "$(@($found).Count) of them CompatTelRunner.exe"
-          $found | Format-List
+          if ($seen) {
+            'RESULT ran for {0:N0} s: {1:N0} reads, {2:N0} MB read, {3:N0} s of CPU time' -f ((Get-Date) - $seen.CreationDate).TotalSeconds, $seen.ReadOperationCount, ($seen.ReadTransferCount / 1MB), (($seen.KernelModeTime + $seen.UserModeTime) / 1e7)
+          } else {
+            'RESULT not started'
+          }
